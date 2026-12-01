@@ -4,7 +4,7 @@
 //   node src/calendar.ts [out.ics]     (default: /opt/calendar/calendar.ics)
 //
 // What to follow lives in follows.json; title emojis in emojis.json.
-import { readFileSync, writeFileSync } from 'fs';
+import { existsSync, readFileSync, writeFileSync } from 'fs';
 import { createEvents, type EventAttributes } from 'ics';
 import { computeWatchability, fetchNflWatchabilityMap, type TeamStats } from './nfl-fpi.ts';
 
@@ -38,11 +38,11 @@ const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
 // rate limits rather than risk getting blocked.
 const REQUEST_DELAY_MS = 1000;
 let queue: Promise<unknown> = Promise.resolve();
-function getJson(url: string): Promise<any> {
+function getJson(url: string, headers?: Record<string, string>): Promise<any> {
 	const result = queue.then(async () => {
 		for (let attempt = 1; ; attempt++) {
 			try {
-				const res = await fetch(url);
+				const res = await fetch(url, { headers });
 				if (!res.ok) throw new Error(`HTTP ${res.status}`);
 				return await res.json();
 			} catch (error) {
@@ -192,9 +192,21 @@ async function addF1() {
 		['Qualifying', 'Qualifying', 60],
 		['Race', 'Grand Prix', 120],
 	];
+	// Jolpica sits behind Cloudflare, which sometimes answers the nightly run
+	// with a 403. The schedule rarely changes, so fall back to the last good
+	// response instead of dropping every F1 session from the calendar.
+	const CACHE = new URL('../.f1-cache.json', import.meta.url);
 	requests++;
 	try {
-		const d = await getJson('https://api.jolpi.ca/ergast/f1/current.json');
+		let d;
+		try {
+			d = await getJson('https://api.jolpi.ca/ergast/f1/current.json', { 'User-Agent': 'sofascore-calendar (personal calendar feed)' });
+			writeFileSync(CACHE, JSON.stringify(d));
+		} catch (error) {
+			if (!existsSync(CACHE)) throw error;
+			console.error(`F1: ${error}; using cached schedule`);
+			d = JSON.parse(readFileSync(CACHE, 'utf8'));
+		}
 		for (const race of d.MRData.RaceTable.Races) {
 			for (const [key, name, minutes] of SESSIONS) {
 				const s = key === 'Race' ? { date: race.date, time: race.time } : race[key];
